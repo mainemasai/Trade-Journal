@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trade Journal</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#10141a">
+<style>
+  body { font-family: system-ui, sans-serif; background:#10141a; color:#e8ecf1; margin:0; padding:16px; }
+  h1 { font-size:20px; margin:0 0 12px; }
+  h2 { font-size:16px; margin:20px 0 8px; color:#9fb3c8; }
+  input, select, button { font-size:16px; padding:10px; margin:4px 0; border-radius:8px; border:1px solid #2a3340; background:#1a212b; color:#e8ecf1; width:100%; box-sizing:border-box; }
+  button { background:#2f7de1; border:none; font-weight:600; }
+  .row { display:flex; gap:8px; }
+  .row > * { flex:1; }
+  .card { background:#1a212b; border-radius:12px; padding:12px; margin:8px 0; }
+  .win { color:#4cd07d; } .loss { color:#ff6b6b; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  td, th { padding:6px 4px; text-align:left; border-bottom:1px solid #2a3340; }
+</style>
+</head>
+<body>
+<h1>Trade Journal</h1>
+
+<button id="mic" onclick="listen()">Ask a question or log a trade</button>
+<div class="card" id="answer">Tap the button. Ask about your stats, or say: log NVDA momentum breakout, bought at 120, sold at 126, 50 shares.</div>
+
+<div class="card">
+  <h2>Log a trade</h2>
+  <input id="ticker" placeholder="Ticker (e.g. NVDA)" autocapitalize="characters">
+  <select id="setup"></select>
+  <input id="newSetup" placeholder="Add a new setup name (optional)">
+  <div class="row">
+    <input id="entry" type="number" step="any" placeholder="Entry price">
+    <input id="exit" type="number" step="any" placeholder="Exit price">
+  </div>
+  <div class="row">
+    <input id="shares" type="number" step="any" placeholder="Shares">
+    <select id="side"><option value="long">Long</option><option value="short">Short</option></select>
+  </div>
+  <input id="notes" placeholder="Notes (optional)">
+  <button onclick="addTrade()">Save trade</button>
+</div>
+
+<div class="card">
+  <h2>Stats</h2>
+  <div id="stats"></div>
+</div>
+
+<div class="card">
+  <h2>By setup</h2>
+  <div id="bySetup"></div>
+</div>
+
+<div class="card">
+  <h2>Recent trades</h2>
+  <div id="recent"></div>
+</div>
+
+<div class="card">
+  <h2>Backup</h2>
+  <button onclick="exportData()">Export trades</button>
+  <button onclick="document.getElementById('importFile').click()">Import trades</button>
+  <input id="importFile" type="file" accept=".json" style="display:none" onchange="importData(event)">
+</div>
+
+<script>
+const KEY = 'tradeJournal.v1';
+let data = JSON.parse(localStorage.getItem(KEY) || '{"trades":[],"setups":["Momentum breakout"]}');
+
+function save() { localStorage.setItem(KEY, JSON.stringify(data)); }
+
+function pnl(t) {
+  const diff = t.side === 'short' ? t.entry - t.exit : t.exit - t.entry;
+  return diff * t.shares;
+}
+
+function summarize(trades) {
+  const n = trades.length;
+  if (!n) return null;
+  const wins = trades.filter(t => pnl(t) > 0);
+  const losses = trades.filter(t => pnl(t) <= 0);
+  const total = trades.reduce((s, t) => s + pnl(t), 0);
+  const avgWin = wins.length ? wins.reduce((s, t) => s + pnl(t), 0) / wins.length : 0;
+  const avgLoss = losses.length ? losses.reduce((s, t) => s + pnl(t), 0) / losses.length : 0;
+  const grossWin = wins.reduce((s, t) => s + pnl(t), 0);
+  const grossLoss = Math.abs(losses.reduce((s, t) => s + pnl(t), 0));
+  return {
+    n, wins: wins.length, losses: losses.length,
+    winRate: wins.length / n * 100,
+    total, avgWin, avgLoss,
+    profitFactor: grossLoss ? grossWin / grossLoss : null
+  };
+}
+
+function money(x) { return (x < 0 ? '-$' : '$') + Math.abs(x).toFixed(2); }
+function dollars(x) { return (x < 0 ? 'minus ' : '') + Math.abs(x).toFixed(2) + ' dollars'; }
+
+function addTrade() {
+  const nu = document.getElementById('newSetup').value.trim();
+  if (nu && !data.setups.includes(nu)) data.setups.push(nu);
+  const setup = nu || document.getElementById('setup').value;
+  const t = {
+    id: Date.now(),
+    date: new Date().toISOString(),
+    ticker: document.getElementById('ticker').value.trim().toUpperCase(),
+    setup,
+    side: document.getElementById('side').value,
+    entry: parseFloat(document.getElementById('entry').value),
+    exit: parseFloat(document.getElementById('exit').value),
+    shares: parseFloat(document.getElementById('shares').value),
+    notes: document.getElementById('notes').value.trim()
+  };
+  if (!t.ticker || isNaN(t.entry) || isNaN(t.exit) || isNaN(t.shares)) {
+    alert('Fill in ticker, entry, exit and shares.');
+    return;
+  }
+  data.trades.push(t);
+  save();
+  ['ticker','newSetup','entry','exit','shares','notes'].forEach(id => document.getElementById(id).value = '');
+  render();
+}
+
+function deleteTrade(id) {
+  data.trades = data.trades.filter(t => t.id !== id);
+  save();
+  render();
+}
+
+function render() {
+  const sel = document.getElementById('setup');
+  sel.innerHTML = data.setups.map(s => `<option>${s}</option>`).join('');
+
+  const s = summarize(data.trades);
+  document.getElementById('stats').innerHTML = s
+    ? `Trades: ${s.n} (${s.wins}W / ${s.losses}L)<br>
+       Win rate: <b>${s.winRate.toFixed(1)}%</b><br>
+       Total P&L: <b class="${s.total>=0?'win':'loss'}">${money(s.total)}</b><br>
+       Avg win: ${money(s.avgWin)} | Avg loss: ${money(s.avgLoss)}<br>
+       Profit factor: ${s.profitFactor ? s.profitFactor.toFixed(2) : 'n/a'}`
+    : 'No trades yet.';
+
+  const rows = data.setups.map(name => {
+    const x = summarize(data.trades.filter(t => t.setup === name));
+    return x ? `<tr><td>${name}</td><td>${x.n}</td><td>${x.winRate.toFixed(0)}%</td><td class="${x.total>=0?'win':'loss'}">${money(x.total)}</td></tr>` : '';
+  }).join('');
+  document.getElementById('bySetup').innerHTML = rows
+    ? `<table><tr><th>Setup</th><th>#</th><th>Win%</th><th>P&L</th></tr>${rows}</table>`
+    : 'No data yet.';
+
+  document.getElementById('recent').innerHTML = data.trades.slice(-10).reverse().map(t =>
+    `<div>${t.ticker} ${t.side} <span class="${pnl(t)>=0?'win':'loss'}">${money(pnl(t))}</span> <small>${t.setup}</small> <a href="#" onclick="deleteTrade(${t.id});return false">x</a></div>`
+  ).join('') || 'Nothing logged.';
+}
+
+// ---------- Voice ----------
+function speak(text) {
+  document.getElementById('answer').textContent = text;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'en-US';
+  speechSynthesis.cancel();
+  speechSynthesis.speak(u);
+}
+
+function listen() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { speak('Voice is not supported in this browser. Try Chrome.'); return; }
+  const r = new SR();
+  r.lang = 'en-US';
+  r.onresult = e => {
+    const said = e.results[0][0].transcript.toLowerCase();
+    speak(said.startsWith('log') || said.startsWith('short') ? logByVoice(said) : answerQuestion(said));
+  };
+  r.onerror = () => speak('Sorry, I did not catch that.');
+  document.getElementById('answer').textContent = 'Listening...';
+  r.start();
+}
+
+function setupStats() {
+  return data.setups
+    .map(name => ({ name, s: summarize(data.trades.filter(t => t.setup === name)) }))
+    .filter(x => x.s);
+}
+
+function answerQuestion(q) {
+  if (!data.trades.length) return 'You have no trades logged yet.';
+
+  const words = q.replace(/[^a-z ]/g, '').split(' ');
+  const tickers = [...new Set(data.trades.map(t => t.ticker))];
+  const tk = tickers.find(t => words.includes(t.toLowerCase()));
+  if (tk) {
+    const s = summarize(data.trades.filter(t => t.ticker === tk));
+    return tk + ': ' + s.n + ' trades, ' + s.winRate.toFixed(0) + ' percent win rate, total ' + dollars(s.total) + '.';
+  }
+
+  const su = data.setups.find(n => q.includes(n.toLowerCase()));
+  if (su) {
+    const s = summarize(data.trades.filter(t => t.setup === su));
+    if (!s) return 'No trades logged for ' + su + '.';
+    return su + ': ' + s.n + ' trades, ' + s.winRate.toFixed(0) + ' percent win rate, total ' + dollars(s.total) + '.';
+  }
+
+  const all = summarize(data.trades);
+
+  if (q.includes('win rate') || q.includes('winning')) {
+    return 'Your win rate is ' + all.winRate.toFixed(1) + ' percent, ' + all.wins + ' wins and ' + all.losses + ' losses.';
+  }
+  if (q.includes('best setup') || q.includes('which setup') || q.includes('what setup')) {
+    const best = setupStats().sort((a, b) => b.s.total - a.s.total)[0];
+    return 'Your best setup is ' + best.name + ', at ' + dollars(best.s.total) + ' with a ' + best.s.winRate.toFixed(0) + ' percent win rate.';
+  }
+  if (q.includes('worst')) {
+    const worst = setupStats().sort((a, b) => a.s.total - b.s.total)[0];
+    return 'Your weakest setup is ' + worst.name + ', at ' + dollars(worst.s.total) + '.';
+  }
+  if (q.includes('profit factor')) {
+    return all.profitFactor ? 'Your profit factor is ' + all.profitFactor.toFixed(2) + '.' : 'No losing trades yet, so profit factor is undefined.';
+  }
+  if (q.includes('average') || q.includes('avg')) {
+    return 'Your average win is ' + dollars(all.avgWin) + ' and your average loss is ' + dollars(all.avgLoss) + '.';
+  }
+  if (q.includes('how many')) {
+    return 'You have logged ' + all.n + ' trades.';
+  }
+  if (q.includes('made') || q.includes('profit') || q.includes('total') || q.includes('how much')) {
+    return 'Your total P and L is ' + dollars(all.total) + '.';
+  }
+  return 'You have ' + all.n + ' trades, a ' + all.winRate.toFixed(0) + ' percent win rate, and total ' + dollars(all.total) + '. Try asking about a ticker, a setup, or your profit factor.';
+}
+
+function logByVoice(q) {
+  const side = q.startsWith('short') ? 'short' : 'long';
+  const nums = q.match(/\d+(\.\d+)?/g);
+  if (!nums || nums.length < 3) {
+    return 'I need an entry price, an exit price and a number of shares. Try again.';
+  }
+  const entry = parseFloat(nums[0]);
+  const exit = parseFloat(nums[1]);
+  const shares = parseFloat(nums[2]);
+
+  const setup = data.setups.find(n => q.includes(n.toLowerCase())) || data.setups[0];
+
+  const cleaned = q.replace(/^(log|short)\s+/, '');
+  const firstWord = cleaned.split(/[\s,]+/)[0];
+  const ticker = firstWord.toUpperCase();
+  if (!/^[A-Z]{1,5}$/.test(ticker)) {
+    return 'I could not catch the ticker. Start with the ticker symbol after the word log.';
+  }
+
+  const t = { id: Date.now(), date: new Date().toISOString(), ticker, setup, side, entry, exit, shares, notes: 'logged by voice' };
+  data.trades.push(t);
+  save();
+  render();
+  const result = pnl(t);
+  return 'Logged ' + side + ' ' + ticker + ', ' + setup + ', in at ' + entry + ', out at ' + exit + ', ' + shares + ' shares. That is ' + (result >= 0 ? 'a win of ' : 'a loss of ') + dollars(Math.abs(result)) + '.';
+}
+
+// ---------- Backup ----------
+function exportData() {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'trade-journal-' + new Date().toISOString().slice(0, 10) + '.json';
+  a.click();
+}
+
+function importData(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const incoming = JSON.parse(reader.result);
+      if (!Array.isArray(incoming.trades) || !Array.isArray(incoming.setups)) throw new Error('bad file');
+      if (!confirm('This replaces your current trades with ' + incoming.trades.length + ' from the file. Continue?')) return;
+      data = incoming;
+      save();
+      render();
+    } catch (err) {
+      alert('That file did not look like a trade journal backup.');
+    }
+  };
+  reader.readAsText(file);
+}
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+
+render();
+</script>
+</body>
+</html>
